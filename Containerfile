@@ -257,6 +257,29 @@ RUN rpm-ostree install \
     libvirt-daemon-driver-qemu \
     qemu-kvm
 
+# ── btrfs maintenance ─────────────────────────────────────────────────────────
+# Weekly filtered balance and monthly scrub. Without the balance, container
+# layer churn leaves data chunks half empty but still allocated, until metadata
+# has no room to grow and writes fail with ENOSPC while df still shows space.
+# The shipped default targets "/", which here is composefs, not btrfs; /var is
+# the btrfs filesystem (shared with /var/home), and is writable where /sysroot
+# is not. The refresh script writes the timer schedules into /etc and enables
+# the timers, which systemd needs no running instance for; the refresh path
+# unit re-runs it when the host edits /etc/sysconfig/btrfsmaintenance. Trim
+# stays off because fstrim.timer already covers it.
+RUN rpm-ostree install btrfsmaintenance && \
+    sed -i -E 's|^(BTRFS_(BALANCE\|SCRUB)_MOUNTPOINTS)="/"$|\1="/var"|' \
+      /etc/sysconfig/btrfsmaintenance && \
+    /usr/share/btrfsmaintenance/btrfsmaintenance-refresh-cron.sh systemd-timer && \
+    systemctl enable btrfsmaintenance-refresh.path && \
+    grep -qx 'BTRFS_BALANCE_MOUNTPOINTS="/var"' /etc/sysconfig/btrfsmaintenance && \
+    grep -qx 'BTRFS_SCRUB_MOUNTPOINTS="/var"' /etc/sysconfig/btrfsmaintenance && \
+    grep -qx 'OnCalendar=weekly' /etc/systemd/system/btrfs-balance.timer.d/schedule.conf && \
+    grep -qx 'OnCalendar=monthly' /etc/systemd/system/btrfs-scrub.timer.d/schedule.conf && \
+    systemctl is-enabled -q btrfs-balance.timer btrfs-scrub.timer btrfsmaintenance-refresh.path && \
+    ! systemctl is-enabled -q btrfs-trim.timer && \
+    ! systemctl is-enabled -q btrfs-defrag.timer
+
 # ── v4l2loopback (virtual camera) ─────────────────────────────────────────────
 # Out-of-tree kmod: pulled prebuilt+signed from ublue akmods (main-N tracks the
 # silverblue-main:N kernel). ublue-os-akmods-addons (signing key/repos) already

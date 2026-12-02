@@ -61,6 +61,7 @@ config/
     etc/modprobe.d/, etc/modules-load.d/   v4l2loopback options and autoload
     usr/lib/systemd/        system and user units (1Password groups, clipse, brew, …)
     usr/lib/udev/rules.d/   device permission rules (radios, ttyACM)
+    usr/share/dbus-1/services/   on-demand start for oo7's Secret Service
     usr/share/ublue-os/     just recipes available system-wide
 .github/workflows/build.yml build + sign + push on push/schedule
 justfile                    local dev helpers (buildah, status)

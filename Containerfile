@@ -358,6 +358,23 @@ RUN source /etc/os-release && \
 COPY config/files/etc/ /etc/
 COPY config/files/usr/ /usr/
 
+# oo7-daemon (F45's Secret Service) starts only when pam_oo7 is handed a login
+# password or when its unit is enabled, and oo7 ships no D-Bus activation file
+# the way gnome-keyring did. A FIDO2 login (pam_u2f) hands over no password, so
+# nothing ever owned org.freedesktop.secrets and 1Password could not save. The
+# overlaid activation file starts the daemon on the first secret request, which
+# then prompts to unlock. On demand rather than enabled at default.target,
+# because that runs before the compositor's environment reaches the user
+# manager and the unlock prompt never shows (oo7 #717). The rpm -qf test fails
+# the build once a package ships this file, so the overlay gets dropped then.
+RUN F=/usr/share/dbus-1/services/org.freedesktop.secrets.service && \
+    grep -qx 'Name=org.freedesktop.secrets' "${F}" && \
+    grep -qx 'SystemdService=dbus-org.freedesktop.secrets.service' "${F}" && \
+    test -x "$(sed -n 's/^Exec=//p' "${F}")" && \
+    test "$(readlink -f /usr/lib/systemd/user/dbus-org.freedesktop.secrets.service)" = \
+      /usr/lib/systemd/user/oo7-daemon.service && \
+    ! rpm -qf "${F}" >/dev/null 2>&1
+
 # The base image ships policy.json whole (no ublue merge script), so an overlay
 # copy would drop its ublue-os/toolbx entries and go stale on every base bump.
 # Patch it in place instead; without this entry the image falls to the default

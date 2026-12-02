@@ -1,5 +1,5 @@
 ARG BASE_IMAGE="ghcr.io/ublue-os/silverblue-main"
-ARG FEDORA_MAJOR_VERSION="44"
+ARG FEDORA_MAJOR_VERSION="45"
 
 # ── clipse builder ────────────────────────────────────────────────────────────
 # clipse 1.2.1 checks free space on "/", which composefs always reports as full,
@@ -13,10 +13,15 @@ RUN git init --quiet clipse && cd clipse && \
     CGO_ENABLED=0 go build -trimpath -buildvcs=false -tags wayland -o /tmp/clipse . && \
     test -x /tmp/clipse
 
+# ── akmods (prebuilt kmods) ───────────────────────────────────────────────────
+# COPY --from cannot expand ARGs, so a named stage carries the Fedora version
+# into the akmods tag; a version bump then cannot leave the kmods behind.
+FROM ghcr.io/ublue-os/akmods:main-${FEDORA_MAJOR_VERSION} AS akmods
+
 FROM ${BASE_IMAGE}:${FEDORA_MAJOR_VERSION}
 
 # ── Repos ─────────────────────────────────────────────────────────────────────
-# sdegler/hyprland — hyprland, eww-git, hyprpaper, swaylock-effects, waypaper, etc.
+# sdegler/hyprland — hyprland, eww-git, hyprpaper, swaylock-effects, etc.
 # atim/starship + atim/gping — not in standard Fedora repos
 RUN source /etc/os-release && \
     curl -fsSL -o /etc/yum.repos.d/sdegler-hyprland.repo \
@@ -38,9 +43,9 @@ RUN echo 'install_weak_deps=False' >> /etc/dnf/dnf.conf
 
 # Sync base image packages with current repos before layering; rpm-ostree in
 # container build mode cannot upgrade @System packages, but dnf can.
-# TEMPORARY (revert before the next scheduled run): kernel excluded because
-# ghcr.io/ublue-os/akmods:main-44 is still built for 7.2.4 while Fedora updates
-# already carry 7.2.5, so upgrading it here breaks the v4l2loopback kmod install.
+# The kernel stays at the base image's version: akmods:main-N is built for the
+# silverblue-main:N kernel, and Fedora updates often carry a newer one before
+# ublue rebuilds, which would leave the v4l2loopback kmod without a kernel.
 RUN dnf upgrade -y --exclude='kernel*' && dnf clean all
 
 RUN rpm-ostree install \
@@ -50,13 +55,11 @@ RUN rpm-ostree install \
     hyprland \
     hyprland-contrib \
     hyprpaper \
-    pyprland \
     rofi \
     rofi-wayland \
     rofi-themes \
     swaylock-effects \
-    waybar \
-    waypaper
+    waybar
 
 # ── River compositor ──────────────────────────────────────────────────────────
 # Mainline Fedora packages — no COPR needed. River is the compositor the buoy
@@ -144,13 +147,23 @@ RUN curl -fsSL "https://github.com/neovim/neovim/releases/latest/download/nvim-l
     rm -rf /tmp/nvim-linux-x86_64
 
 # SubTUI — music player TUI; installed from GitHub RPM release
-RUN SUBTUI_VERSION=$(curl -fsSL https://api.github.com/repos/MattiaPun/SubTUI/releases/latest | grep '"tag_name"' | cut -d'"' -f4 | tr -d 'v') && \
-    rpm-ostree install \
-      "https://github.com/MattiaPun/SubTUI/releases/download/v${SUBTUI_VERSION}/SubTUI_${SUBTUI_VERSION}_linux_amd64.rpm"
+# The RPM is unsigned, so the pinned digest is the only thing tying the image to
+# known bytes: dnf skips signature checks on a file it is handed, and from
+# Fedora 45 rpm-ostree refuses an unsigned package outright. A bump is an edit
+# to SUBTUI_VERSION and SUBTUI_SHA256 (from the release's checksums.txt).
+RUN SUBTUI_VERSION=2.14.3 && \
+    SUBTUI_SHA256=e82d542f19209f49ffdf64e2df9cfee265302a47afcadc6d2fccd1bac21907f3 && \
+    SUBTUI_RPM="SubTUI_${SUBTUI_VERSION}_linux_amd64.rpm" && \
+    curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "/tmp/${SUBTUI_RPM}" \
+      "https://github.com/MattiaPun/SubTUI/releases/download/v${SUBTUI_VERSION}/${SUBTUI_RPM}" && \
+    echo "${SUBTUI_SHA256}  /tmp/${SUBTUI_RPM}" | sha256sum -c - && \
+    dnf -y install "/tmp/${SUBTUI_RPM}" && \
+    dnf clean all && \
+    rm -f "/tmp/${SUBTUI_RPM}"
 
 # yubikey-touch-detector — desktop notification when the YubiKey blinks for a
 # touch (gpg sign/decrypt, ssh, u2f); no Fedora RPM. Pinned rather than latest:
-# the upstream binary links libgpgme.so.11, which Fedora 44 only ships via
+# the upstream binary links libgpgme.so.11, which Fedora (44 and 45) only ships via
 # compat-gpgme124, so a new release could change the soname under us.
 RUN YTD_VERSION=1.15.0 && \
     rpm-ostree install compat-gpgme124 && \
@@ -244,15 +257,64 @@ RUN rpm-ostree install \
     libvirt-daemon-driver-qemu \
     qemu-kvm
 
+# ── btrfs maintenance ─────────────────────────────────────────────────────────
+# Weekly filtered balance and monthly scrub. Without the balance, container
+# layer churn leaves data chunks half empty but still allocated, until metadata
+# has no room to grow and writes fail with ENOSPC while df still shows space.
+# The shipped default targets "/", which here is composefs, not btrfs; /var is
+# the btrfs filesystem (shared with /var/home), and is writable where /sysroot
+# is not. The refresh script writes the timer schedules into /etc and enables
+# the timers, which systemd needs no running instance for; the refresh path
+# unit re-runs it when the host edits /etc/sysconfig/btrfsmaintenance. Trim
+# stays off because fstrim.timer already covers it.
+RUN rpm-ostree install btrfsmaintenance && \
+    sed -i -E 's|^(BTRFS_(BALANCE\|SCRUB)_MOUNTPOINTS)="/"$|\1="/var"|' \
+      /etc/sysconfig/btrfsmaintenance && \
+    /usr/share/btrfsmaintenance/btrfsmaintenance-refresh-cron.sh systemd-timer && \
+    systemctl enable btrfsmaintenance-refresh.path && \
+    grep -qx 'BTRFS_BALANCE_MOUNTPOINTS="/var"' /etc/sysconfig/btrfsmaintenance && \
+    grep -qx 'BTRFS_SCRUB_MOUNTPOINTS="/var"' /etc/sysconfig/btrfsmaintenance && \
+    grep -qx 'OnCalendar=weekly' /etc/systemd/system/btrfs-balance.timer.d/schedule.conf && \
+    grep -qx 'OnCalendar=monthly' /etc/systemd/system/btrfs-scrub.timer.d/schedule.conf && \
+    systemctl is-enabled -q btrfs-balance.timer btrfs-scrub.timer btrfsmaintenance-refresh.path && \
+    ! systemctl is-enabled -q btrfs-trim.timer && \
+    ! systemctl is-enabled -q btrfs-defrag.timer
+
 # ── v4l2loopback (virtual camera) ─────────────────────────────────────────────
-# Out-of-tree kmod: pulled prebuilt+signed from ublue akmods (main-44 tracks the
-# silverblue-main:44 kernel). ublue-os-akmods-addons (signing key/repos) already
+# Out-of-tree kmod: pulled prebuilt+signed from ublue akmods (main-N tracks the
+# silverblue-main:N kernel). ublue-os-akmods-addons (signing key/repos) already
 # ships in the base image, so we install only the kmod and its -common sibling.
-COPY --from=ghcr.io/ublue-os/akmods:main-44 /rpms/ /tmp/akmods-rpms/
-RUN rpm-ostree install \
+# dnf, not rpm-ostree: the kmod RPM carries no package signature and the
+# -common one is signed by RPM Fusion's unimported key. From Fedora 45 rpm
+# enforces signatures (%_pkgverify_level all) and rpm-ostree refuses both, while
+# dnf5 does not check local files it is handed (ublue's own images install
+# akmods the same way). What vouches for the module instead is its kernel
+# signature: "ublue kernel" is the key Secure Boot already trusts on the host,
+# and anything else would install fine and then never load.
+# The kernel is excluded because akmods:main-N can be rebuilt for a newer kernel
+# before silverblue-main:N ships it, and dnf (unlike rpm-ostree) would then
+# satisfy the kmod's kernel-uname-r by replacing the base kernel with one the
+# base never built an initramfs for. Excluded, the install fails until the two
+# agree again, which is the outcome wanted.
+# The kmod's kernel-uname-r requirement only proves the RPM installed; the
+# checks after it prove the module the image boots is built for the base
+# image's one kernel (vermagic) and that modules-load.d can find it
+# (modules.dep), since a mismatch otherwise surfaces only as a missing camera
+# after a reboot.
+COPY --from=akmods /rpms/ /tmp/akmods-rpms/
+RUN KVER=$(rpm -q --qf '%{VERSION}-%{RELEASE}.%{ARCH}\n' kernel-core) && \
+    test "$(printf '%s\n' "${KVER}" | wc -l)" -eq 1 && \
+    dnf -y install --exclude='kernel*' \
       /tmp/akmods-rpms/kmods/kmod-v4l2loopback*.rpm \
       /tmp/akmods-rpms/common/v4l2loopback-*.rpm && \
-    rm -rf /tmp/akmods-rpms
+    dnf clean all && \
+    rm -rf /tmp/akmods-rpms && \
+    test "$(rpm -q --qf '%{VERSION}-%{RELEASE}.%{ARCH}\n' kernel-core)" = "${KVER}" && \
+    KO=$(find "/usr/lib/modules/${KVER}/extra" -name 'v4l2loopback.ko*') && \
+    test -n "${KO}" && \
+    modinfo -F vermagic "${KO}" | grep -q "^${KVER} " && \
+    test "$(modinfo -F signer "${KO}")" = "ublue kernel" && \
+    grep -q 'v4l2loopback\.ko' "/usr/lib/modules/${KVER}/modules.dep"
 
 # ── buoy-wm (packaged login session) ──────────────────────────────────────────
 # A GitHub release asset, not a COPR package (buoy-wm ADR-011: RPL keeps buoy
@@ -266,9 +328,12 @@ RUN rpm-ostree install \
 # so Homebrew's foot is invisible to it and buoy's default terminal = "foot"
 # must be in /usr/bin — otherwise every tag's pinned terminal and Super+Return
 # fail silently, the failure the hand-written river/init works around with
-# brew shellenv. The install_weak_deps=False line near the top is dnf's, not
-# rpm-ostree's (kitty, nwg-panel and wofi are all on the host), so nothing
-# here relies on weak dependencies either way. The dist tag and arch come
+# brew shellenv. Installed with dnf, which honours install_weak_deps=False, so
+# none of buoy's or foot's Recommends come along; every one of them is in the
+# base image or installed explicitly elsewhere in this file (zellij as the
+# musl binary). dnf rather than rpm-ostree because the RPM is unsigned and,
+# from Fedora 45, rpm-ostree refuses it; the digest check is what vouches for
+# it, since dnf skips signature checks on a file it is handed. The dist tag and arch come
 # from the base image, as the COPR repo URLs do above, so a Fedora bump 404s
 # on a missing asset instead of silently layering last release's RPM; the
 # digest still has to change by hand. Story 5.4 is where the RPM gains a
@@ -279,11 +344,12 @@ RUN source /etc/os-release && \
     BUOY_VERSION=1.0.0-rc.3 && \
     BUOY_RELEASE=1 && \
     BUOY_RPM="buoy-wm-${BUOY_VERSION}-${BUOY_RELEASE}.fc${VERSION_ID}.$(uname -m).rpm" && \
-    BUOY_SHA256=8ac3a6eddf46c756f40786371ce765868017f6aee21ca4860918a416e557a75e && \
+    BUOY_SHA256=956fa64155d671b08a26579376a4471f59da7d27385e3771b39e61c55d3448d7 && \
     curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "/tmp/${BUOY_RPM}" \
       "https://github.com/nkbooth/buoy-wm/releases/download/v${BUOY_VERSION}/${BUOY_RPM}" && \
     echo "${BUOY_SHA256}  /tmp/${BUOY_RPM}" | sha256sum -c - && \
-    rpm-ostree install foot "/tmp/${BUOY_RPM}" && \
+    dnf -y install foot "/tmp/${BUOY_RPM}" && \
+    dnf clean all && \
     rm -f "/tmp/${BUOY_RPM}" && \
     test -x /usr/bin/foot && \
     test -f /usr/share/wayland-sessions/buoy.desktop
@@ -327,5 +393,5 @@ RUN systemctl --global enable yubikey-touch-detector.service && \
 # are RPM-owned /var dirs (libvirt, swtpm, tailscale) that their daemons create
 # at runtime; nonempty-run-tmp, because /run and /tmp are tmpfs at boot and the
 # dnf, SELinux and rpm-ostree scriptlets that litter them change every base bump.
-RUN rm -rf /var/lib/dnf /var/lib/rpm-state /var/log/dnf5.log && \
+RUN rm -rf /var/lib/dnf /var/lib/rpm-state /var/log/dnf5.log* && \
     bootc container lint --fatal-warnings --skip var-tmpfiles --skip nonempty-run-tmp

@@ -390,8 +390,7 @@ RUN jq '.transports.docker["ghcr.io/nkbooth/framework"] = [{"type": "sigstoreSig
 # base image's whole-file policy.json still demands GPG signedBy with a key that
 # no longer ships, so every UBI pull is refused. Take Fedora's own entries.
 RUN jq --slurpfile up /usr/share/containers/policy.json \
-      '.transports.docker |= . + ($up[0].transports.docker
-        | with_entries(select(.key == "registry.access.redhat.com" or .key == "registry.redhat.io")))' \
+      '.transports.docker |= . + ($up[0].transports.docker | with_entries(select(.key == "registry.access.redhat.com" or .key == "registry.redhat.io")))' \
       /etc/containers/policy.json > /tmp/policy.json && \
     mv /tmp/policy.json /etc/containers/policy.json && \
     jq -e '[.transports.docker["registry.access.redhat.com","registry.redhat.io"][0].type] == ["sigstoreSigned","sigstoreSigned"]' \

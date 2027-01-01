@@ -24,6 +24,21 @@ The image ships `cosign.pub` as `/etc/pki/containers/nkbooth-framework.pub` and 
 image. Rotating the key therefore takes two builds: first ship an image whose
 policy trusts both keys (`keyPaths`), then switch CI to the new key.
 
+### Rotation in progress: P-256 to RSA-4096
+
+NIST deprecated curves under 384 bits on 2026-12-30. The image now also trusts
+`/etc/pki/containers/nkbooth-framework-rsa.pub`, whose pair is in
+`op://Developer/cosign nkbooth-framework RSA-4096` with the same field names. CI
+still signs with the old key. Once every host has booted an image that has the
+RSA key:
+
+1. Set both GitHub secrets from the RSA item, using the commands above.
+2. Replace `cosign.pub` with the RSA public key and run the build workflow.
+3. Check that `rpm-ostree upgrade` accepts the new image, then drop the old key
+   from `keyPaths`.
+
+Use RSA, not P-384: the host rejects P-384 signatures made by cosign v3.
+
 ### If the key is lost
 
 The host can no longer pull its own image. Generate a new pair, update the

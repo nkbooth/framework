@@ -7,18 +7,18 @@ Personal atomic Fedora image built on top of [silverblue-main](https://github.co
 CI signs every image with the cosign key whose public half is `cosign.pub`. The
 key pair and its password live in 1Password, not on disk:
 
-- `op://Developer/cosign nkbooth-framework/password`
-- `op://Developer/cosign nkbooth-framework/cosign/key` (private, encrypted)
-- `op://Developer/cosign nkbooth-framework/cosign/pub`
+- `op://Developer/cosign nkbooth-framework RSA-4096/password`
+- `op://Developer/cosign nkbooth-framework RSA-4096/cosign/key` (private, encrypted)
+- `op://Developer/cosign nkbooth-framework RSA-4096/cosign/pub`
 
 GitHub secrets `COSIGN_PRIVATE_KEY` and `COSIGN_PASSWORD` are set from that item:
 
 ```bash
-op read "op://Developer/cosign nkbooth-framework/cosign/key" | gh secret set COSIGN_PRIVATE_KEY -R nkbooth/framework
-op read "op://Developer/cosign nkbooth-framework/password" | gh secret set COSIGN_PASSWORD -R nkbooth/framework
+op read "op://Developer/cosign nkbooth-framework RSA-4096/cosign/key" | gh secret set COSIGN_PRIVATE_KEY -R nkbooth/framework
+op read "op://Developer/cosign nkbooth-framework RSA-4096/password" | gh secret set COSIGN_PASSWORD -R nkbooth/framework
 ```
 
-The image ships `cosign.pub` as `/etc/pki/containers/nkbooth-framework.pub` and a
+The image ships `cosign.pub` as `/etc/pki/containers/nkbooth-framework-rsa.pub` and a
 `sigstoreSigned` entry for `ghcr.io/nkbooth/framework` in
 `/etc/containers/policy.json`, so the host refuses an unsigned or wrongly-signed
 image. Rotating the key therefore takes two builds: first ship an image whose
@@ -26,16 +26,11 @@ policy trusts both keys (`keyPaths`), then switch CI to the new key.
 
 ### Rotation in progress: P-256 to RSA-4096
 
-NIST deprecated curves under 384 bits on 2026-12-30. The image now also trusts
-`/etc/pki/containers/nkbooth-framework-rsa.pub`, whose pair is in
-`op://Developer/cosign nkbooth-framework RSA-4096` with the same field names. CI
-still signs with the old key. Once every host has booted an image that has the
-RSA key:
-
-1. Set both GitHub secrets from the RSA item, using the commands above.
-2. Replace `cosign.pub` with the RSA public key and run the build workflow.
-3. Check that `rpm-ostree upgrade` accepts the new image, then drop the old key
-   from `keyPaths`.
+NIST deprecated curves under 384 bits on 2026-12-30, so CI now signs with the
+RSA-4096 key. The image still trusts the old P-256 key,
+`/etc/pki/containers/nkbooth-framework.pub`, whose pair is in
+`op://Developer/cosign nkbooth-framework`. Once `rpm-ostree upgrade` has accepted
+an RSA-signed image, drop the old key from `keyPaths`.
 
 Use RSA, not P-384: the host rejects P-384 signatures made by cosign v3.
 

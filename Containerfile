@@ -379,12 +379,16 @@ RUN F=/usr/share/dbus-1/services/org.freedesktop.secrets.service && \
 # copy would drop its ublue-os/toolbx entries and go stale on every base bump.
 # Patch it in place instead; without this entry the image falls to the default
 # insecureAcceptAnything and rpm-ostree pulls it unverified.
-RUN jq '.transports.docker["ghcr.io/nkbooth/framework"] = [{"type": "sigstoreSigned", "keyPath": "/etc/pki/containers/nkbooth-framework.pub", "signedIdentity": {"type": "matchRepository"}}]' \
+# Both keys are trusted so CI can move to the RSA one without locking out hosts
+# still on an older image. RSA because the host's verifier
+# rejects P-384 signatures made by cosign v3.
+RUN jq '.transports.docker["ghcr.io/nkbooth/framework"] = [{"type": "sigstoreSigned", "keyPaths": ["/etc/pki/containers/nkbooth-framework.pub", "/etc/pki/containers/nkbooth-framework-rsa.pub"], "signedIdentity": {"type": "matchRepository"}}]' \
       /etc/containers/policy.json > /tmp/policy.json && \
     mv /tmp/policy.json /etc/containers/policy.json && \
-    jq -e '.transports.docker["ghcr.io/nkbooth/framework"][0].type == "sigstoreSigned"' \
+    jq -e '.transports.docker["ghcr.io/nkbooth/framework"][0] | .type == "sigstoreSigned" and (.keyPaths | length) == 2' \
       /etc/containers/policy.json && \
-    test -f /etc/pki/containers/nkbooth-framework.pub
+    test -f /etc/pki/containers/nkbooth-framework.pub && \
+    test -f /etc/pki/containers/nkbooth-framework-rsa.pub
 
 # containers-common moved Red Hat registries to sigstore attachments, but the
 # base image's whole-file policy.json still demands GPG signedBy with a key that

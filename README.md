@@ -23,14 +23,7 @@ The image ships `cosign.pub` as `/etc/pki/containers/nkbooth-framework-rsa.pub` 
 `/etc/containers/policy.json`, so the host refuses an unsigned or wrongly-signed
 image. Rotating the key therefore takes two builds: first ship an image whose
 policy trusts both keys (`keyPaths`), then switch CI to the new key.
-
-### Rotation in progress: P-256 to RSA-4096
-
-NIST deprecated curves under 384 bits on 2026-12-30, so CI now signs with the
-RSA-4096 key. The image still trusts the old P-256 key,
-`/etc/pki/containers/nkbooth-framework.pub`, whose pair is in
-`op://Developer/cosign nkbooth-framework`. Once `rpm-ostree upgrade` has accepted
-an RSA-signed image, drop the old key from `keyPaths`.
+Drop the old key once `rpm-ostree upgrade` has accepted an image signed by the new one.
 
 Use RSA, not P-384: the host rejects P-384 signatures made by cosign v3.
 
@@ -41,12 +34,12 @@ The host can no longer pull its own image. Generate a new pair, update the
 a local policy that accepts the new key:
 
 ```bash
-sudo cp new-cosign.pub /etc/pki/containers/nkbooth-framework.pub
+sudo cp new-cosign.pub /etc/pki/containers/nkbooth-framework-rsa.pub
 rpm-ostree rebase ostree-image-signed:docker://ghcr.io/nkbooth/framework:latest
 ```
 
-`/etc/pki/containers/nkbooth-framework.pub` is then locally modified; once the
-new image is booted, `sudo cp /usr/etc/pki/containers/nkbooth-framework.pub
+`/etc/pki/containers/nkbooth-framework-rsa.pub` is then locally modified; once the
+new image is booted, `sudo cp /usr/etc/pki/containers/nkbooth-framework-rsa.pub
 /etc/pki/containers/` puts it back under image control. If `/etc` is unusable,
 `sudo rpm-ostree rebase` with a temporary `/etc/containers/policy.json` whose
 `ghcr.io/nkbooth/framework` entry is `insecureAcceptAnything` works the same way;
